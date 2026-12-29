@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HALO 3D Engine</title>
+<link rel="icon" href="data:,">
+<meta name="theme-color" content="#2B3036">
+<meta name="description" content="HALO 3D Engine: a small WebGL2 renderer that runs entirely in the browser. A HALO Studio product.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400&display=swap">
+<style>
+  :root { color-scheme: dark; font: 400 15px/1.4 Geist, Inter, system-ui, sans-serif; color: #fff; }
+  body { margin: 0; background: radial-gradient(85% 75% at 50% 8%, #5D646B 0%, #33393F 50%, #1B1E22 100%); }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  canvas:focus-visible { outline-offset: -4px; }
+  details { position: fixed; top: 16px; left: 16px; width: 252px; max-height: calc(100vh - 32px); overflow: auto; box-sizing: border-box; padding: 16px 20px;
+    border-radius: 22px; box-shadow: inset 0 1px rgb(255 255 255 / .35);
+    background: linear-gradient(160deg, rgb(62 68 75 / .86), rgb(27 30 34 / .9)); backdrop-filter: blur(18px); }
+  summary { font-weight: 300; font-size: 21px; letter-spacing: -.045em; cursor: pointer; }
+  details[open] summary { margin-bottom: 8px; }
+  label { display: flex; align-items: center; gap: 10px; min-height: 30px; cursor: pointer; }
+  input { accent-color: #D5D9DD; font: inherit; }
+  input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+  .range { display: grid; gap: 4px; margin-top: 8px; }
+  .file { display: block; margin-top: 12px; }
+  .file input { width: 100%; margin-top: 4px; font-size: 13px; }
+  p { margin: 12px 0 0; font-size: 13px; color: rgb(255 255 255 / .76); }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D scene. Drag or use the arrow keys to look around, plus and minus to zoom."></canvas>
+<details id="panel" open>
+  <summary>HALO 3D Engine</summary>
+  <label><input type="checkbox" id="noise" checked>Procedural noise</label>
+  <label><input type="checkbox" id="normal" checked>Normal maps</label>
+  <label><input type="checkbox" id="roughness" checked>Roughness map</label>
+  <label><input type="checkbox" id="ao" checked>Ambient occlusion</label>
+  <label><input type="checkbox" id="sky" checked>HDRI sky</label>
+  <label><input type="checkbox" id="shadows" checked>Soft shadows</label>
+  <label><input type="checkbox" id="reflection" checked>Planar reflection</label>
+  <label><input type="checkbox" id="scatter" checked>Subsurface scattering</label>
+  <label class="range">Sun height<input type="range" id="height" min="2" max="80" value="32"></label>
+  <label class="range">Sun direction<input type="range" id="angle" min="0" max="360" value="150"></label>
+  <label class="range">Shadow softness<input type="range" id="softness" min="0.01" max="0.3" step="0.01" value="0.08"></label>
+  <label class="file">Use your own .hdr sky<input type="file" id="hdr" accept=".hdr"></label>
+  <p id="status" role="status"></p>
+  <p>HALO Studio product</p>
+</details>
+<script type="module">
+import { Engine, box, orbit, plane, sphere, torusKnot } from './halo3d.js';
+
+const $ = (id) => document.getElementById(id);
+if (innerWidth < 600) $('panel').open = false;
+try {
+  const engine = new Engine($('view'));
+  engine.exposure = 0.75;
+  Object.assign(engine.camera, { position: [1.6, 2.1, 7.6], target: [0, 0.95, 0], fov: innerWidth < innerHeight ? 72 : 38 });
+  orbit(engine, { maxDistance: 25 });
+
+  const wetStone = engine.bakeNoise({ type: 'fbm', scale: 5, seed: 4, warp: 0.1, level: 0.36, bump: 0.012, colors: ['#1d1c1b', '#857c70'], roughness: [0.03, 0.95] });
+  const rock = engine.bakeNoise({ type: 'ridged', scale: 4, seed: 7, warp: 0.15, bump: 0.05, colors: ['#4a3528', '#b89a7c'], roughness: [0.95, 0.65] });
+  const rust = engine.bakeNoise({ type: 'fbm', scale: 4, seed: 12, warp: 0.8, level: 0.4, bump: 0.03, colors: ['#d9d4cc', '#5a1f08'], roughness: [0.16, 1], metalness: [1, 0] });
+
+  const floor = engine.add(plane(120), { ...wetStone, uvScale: 24, reflective: true });
+  engine.add(sphere(0.8, 96), { ...rock, uvScale: [2, 1] }, { position: [-2.3, 0.8, 0.1] });
+  engine.add(sphere(0.8, 96), { ...rust, uvScale: [2, 1] }, { position: [2.3, 0.8, 0.1], rotation: [0, 0.6, 0] });
+  engine.add(box(1.7, 0.36, 1.7), { ...rock, uvScale: 1 }, { position: [0, 0.18, 0] });
+  const jade = engine.add(torusKnot(0.85, 0.21), { color: '#a9cdb0', roughness: 0.25, subsurface: { color: [0.45, 0.85, 0.5], radius: 0.25 } }, { position: [0, 1.42, 0] });
+  const small = [['#c8452f', 0.12], ['#e8e2d6', 0.4], ['#28508c', 0.7]];
+  small.forEach(([c, r], i) => engine.add(sphere(0.2), { color: c, roughness: r }, { position: [-0.75 + i * 0.75, 0.2, 1.65] }));
+
+  // Each switch removes one feature from the full materials, so the others stay as they are.
+  const full = engine.meshes.map((m) => m.material), maps = ['albedoMap', 'normalMap', 'roughnessMap', 'aoMap', 'metalnessMap'];
+  const apply = () => {
+    engine.meshes.forEach((m, i) => {
+      m.material = { ...full[i] };
+      const drop = (...keys) => keys.forEach((k) => delete m.material[k]);
+      if (!$('noise').checked) drop(...maps);
+      if (!$('normal').checked) drop('normalMap');
+      if (!$('roughness').checked && m.material.roughnessMap) { drop('roughnessMap'); m.material.roughness = 0.5; }
+      if (!$('ao').checked) drop('aoMap');
+      if (!$('scatter').checked) drop('subsurface');
+    });
+    engine.ao.enabled = $('ao').checked;
+    engine.environment = $('sky').checked ? 1 : 0;
+    engine.shadows.enabled = $('shadows').checked;
+    engine.shadows.softness = +$('softness').value;
+    engine.reflections.enabled = $('reflection').checked;
+  };
+  const moveSun = () => {
+    const a = $('angle').value * Math.PI / 180, h = $('height').value * Math.PI / 180;
+    engine.setSky({ sunDirection: [Math.sin(a) * Math.cos(h), Math.sin(h), Math.cos(a) * Math.cos(h)], clouds: 0.45 });
+  };
+  for (const input of document.querySelectorAll('#panel input')) input.addEventListener('input', apply);
+  for (const id of ['height', 'angle']) $(id).addEventListener('input', moveSun);
+
+  const useSky = async (file) => {
+    if (!file) return;
+    $('status').textContent = 'Loading sky…';
+    try { await engine.loadHDRI(file); $('status').textContent = `Sky: ${file.name}`; } catch (e) { $('status').textContent = e.message; }
+  };
+  $('hdr').addEventListener('change', (e) => useSky(e.target.files[0]));
+
+  apply();
+  moveSun();
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  engine.start((dt) => { if (!still.matches) jade.rotation[1] += dt * 0.25; });
+  window.engine = engine;
+} catch (e) {
+  $('status').textContent = e.message;
+  throw e;
+}
+</script>
+</body>
+</html>
