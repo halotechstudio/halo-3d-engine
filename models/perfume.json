@@ -1,0 +1,16 @@
+{
+  "name": "Perfume bottle",
+  "materials": {
+    "glass": { "use": "glass", "thickness": 0.012 },
+    "perfume": { "color": "#e8a04a", "roughness": 0.15, "subsurface": { "color": [1, 0.55, 0.15], "radius": 0.02 } },
+    "collar": "gold",
+    "cap": "walnut"
+  },
+  "parts": [
+    { "name": "bottle", "material": "glass", "box": [0.07, 0.085, 0.036], "round": 0.008, "at": [0, 0.0425, 0],
+      "add": [{ "cylinder": [0.011, 0.012], "at": [0, 0.046, 0] }], "blend": 0.006 },
+    { "name": "perfume", "material": "perfume", "box": [0.054, 0.058, 0.02], "round": 0.005, "at": [0, 0.038, 0] },
+    { "name": "collar", "material": "collar", "cylinder": [0.0125, 0.008], "round": 0.001, "at": [0, 0.098, 0] },
+    { "name": "cap", "material": "cap", "box": [0.032, 0.034, 0.032], "round": 0.003, "at": [0, 0.119, 0] }
+  ]
+}

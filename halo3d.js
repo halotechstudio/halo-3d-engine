@@ -8,7 +8,8 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const normalize = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
-function mul(a, b) {
+/** Matrix product a × b. */
+export function mul(a, b) {
   const o = new Float32Array(16);
   for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
     for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
@@ -26,7 +27,8 @@ function perspective(tan, aspect, n, f) {
   return new Float32Array([1 / (tan * aspect), 0, 0, 0, 0, 1 / tan, 0, 0, 0, 0, (n + f) / (n - f), -1, 0, 0, 2 * n * f / (n - f), 0]);
 }
 
-function modelMatrix({ position: p, rotation: r, scale }) {
+/** Matrix for a position, XYZ rotation in radians, and scale. */
+export function modelMatrix({ position: p, rotation: r, scale }) {
   const s = typeof scale === 'number' ? [scale, scale, scale] : scale;
   const [a, b, c] = r.map(Math.cos), [d, e, f] = r.map(Math.sin);
   return new Float32Array([
@@ -52,13 +54,17 @@ export function color(c) {
 export function geometry({ positions, normals, uvs, indices }) {
   if (!positions?.length || normals?.length !== positions.length) throw new Error('HALO 3D Engine: geometry needs positions and one normal per vertex');
   const count = positions.length / 3;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  positions.forEach((v, i) => { lo[i % 3] = Math.min(lo[i % 3], v); hi[i % 3] = Math.max(hi[i % 3], v); });
+  const center = lo.map((v, i) => (v + hi[i]) / 2);
   let radius = 0;
-  for (let i = 0; i < positions.length; i += 3) radius = Math.max(radius, Math.hypot(positions[i], positions[i + 1], positions[i + 2]));
+  for (let i = 0; i < positions.length; i += 3) radius = Math.max(radius, Math.hypot(positions[i] - center[0], positions[i + 1] - center[1], positions[i + 2] - center[2]));
   return {
     positions: new Float32Array(positions),
     normals: new Float32Array(normals),
     uvs: new Float32Array(uvs ?? count * 2),
     indices: new Uint32Array(indices ?? Array.from({ length: count }, (_, i) => i)),
+    center,
     radius,
   };
 }
@@ -205,14 +211,14 @@ vec2 disc(int i, int n, float turn) {
 const NOISE = `
 uint pcg(uint v) { uint s = v * 747796405u + 2891336453u, w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
 // The lattice wraps at 'per', which is what makes every map tile without a seam.
-uint cellHash(ivec2 p, int per, int seed) { p = ((p % per) + per) % per; return pcg(uint(p.x) + pcg(uint(p.y) + pcg(uint(seed)))); }
-float corner(ivec2 i, vec2 f, int per, int seed) { float a = float(cellHash(i, per, seed)) * (2. * PI / 4294967296.); return dot(vec2(cos(a), sin(a)), f); }
-float gnoise(vec2 p, int per, int seed) {
+uint cellHash(ivec2 p, ivec2 per, int seed) { p = ((p % per) + per) % per; return pcg(uint(p.x) + pcg(uint(p.y) + pcg(uint(seed)))); }
+float corner(ivec2 i, vec2 f, ivec2 per, int seed) { float a = float(cellHash(i, per, seed)) * (2. * PI / 4294967296.); return dot(vec2(cos(a), sin(a)), f); }
+float gnoise(vec2 p, ivec2 per, int seed) {
   ivec2 i = ivec2(floor(p)); vec2 f = fract(p), u = f * f * f * (f * (f * 6. - 15.) + 10.);
   return 1.4 * mix(mix(corner(i, f, per, seed), corner(i + ivec2(1, 0), f - vec2(1, 0), per, seed), u.x),
                    mix(corner(i + ivec2(0, 1), f - vec2(0, 1), per, seed), corner(i + ivec2(1, 1), f - vec2(1, 1), per, seed), u.x), u.y);
 }
-float fbm(vec2 p, int per, int octaves, int seed, bool ridged) {
+float fbm(vec2 p, ivec2 per, int octaves, int seed, bool ridged) {
   float sum = 0., amp = 1., total = 0.;
   for (int o = 0; o < octaves; o++) {
     float n = gnoise(p, per, seed + o);
@@ -222,7 +228,7 @@ float fbm(vec2 p, int per, int octaves, int seed, bool ridged) {
   return sum / total;
 }
 // Distance to the border between cells: 0 in the cracks, larger inside each plate.
-float cells(vec2 p, int per, int seed) {
+float cells(vec2 p, ivec2 per, int seed) {
   ivec2 i = ivec2(floor(p)); vec2 f = fract(p); float a = 9., b = 9.;
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
     uint h = cellHash(i + ivec2(x, y), per, seed);
@@ -239,12 +245,33 @@ void main() { vUv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = 
 
 const HEIGHT_FS = HEAD + NOISE + `
 in vec2 vUv; out vec4 o;
-uniform int uType, uScale, uOctaves, uSeed; uniform float uWarp, uLevel;
+uniform ivec2 uScale; uniform int uType, uOctaves, uSeed; uniform float uWarp, uLevel;
 void main() {
-  vec2 p = vUv * float(uScale);
+  vec2 p = vUv * vec2(uScale);
   p += uWarp * vec2(gnoise(p, uScale, uSeed + 50), gnoise(p, uScale, uSeed + 60));
   float h = smoothstep(.25, .75, fbm(p, uScale, uOctaves, uSeed, uType == 1) * .5 + .5);
   if (uType == 2) h = h * .35 + .65 * smoothstep(.0, .18, cells(p, uScale, uSeed + 70));
+  if (uType == 6) {
+    // Veins: thin lines where the noise crosses zero, broken up by a second layer, over faint clouding.
+    float line = 1. - smoothstep(0., .045, abs(fbm(p, uScale, uOctaves, uSeed + 100, false))), fine = 1. - smoothstep(0., .02, abs(fbm(p * 2., uScale * 2, uOctaves, uSeed + 110, false)));
+    h = clamp(line * smoothstep(-.15, .3, fbm(p, uScale, 3, uSeed + 120, false)) + .35 * fine * h + .12 * h, 0., 1.);
+  }
+  if (uType == 3) {
+    // Wood: growth rings across, stretched fibres along V.
+    float ring = fract(p.x + 1.6 * fbm(p, uScale, 3, uSeed + 80, false)), fibre = fbm(p * vec2(16, 2), uScale * ivec2(16, 2), 4, uSeed + 90, false) + .5;
+    h = .65 * smoothstep(0., .8, ring) * (1. - smoothstep(.9, 1., ring)) + .35 * fibre;
+  }
+  if (uType == 4) {
+    // Weave: threads pass over and under each other.
+    vec2 c = fract(p) - .5; ivec2 i = ivec2(floor(p)); if (((i.x + i.y) & 1) == 1) c = c.yx;
+    h = clamp(sqrt(max(0., 1. - 4. * c.x * c.x)) * (.45 + .55 * cos(c.y * PI)) * (.85 + .3 * h), 0., 1.);
+  }
+  if (uType == 5) {
+    // Brick: every second row moves half a brick.
+    vec2 b = p + vec2(.5 * mod(floor(p.y), 2.), 0.), f = fract(b), edge = min(f, 1. - f) / vec2(uScale);
+    float tone = float(cellHash(ivec2(floor(b)), uScale, uSeed) & 255u) / 255.;
+    h = smoothstep(.003, .009, min(edge.x, edge.y)) * (.55 + .25 * tone + .2 * h);
+  }
   h = max(h - uLevel, 0.) / (1. - uLevel);
   // Ease out of the flat part; a hard crease at the water line sparkles in the sun.
   o = vec4(uLevel > 0. ? h * h * 1.15 / (h + .15) : h);
@@ -316,12 +343,25 @@ void main() {
   vec3 d = direction(), up = normalize(vec3(d.x, max(d.y, .002), d.z)), sky = atmosphere(up);
   if (uClouds > 0. && d.y > 0.) {
     vec2 p = d.xz / (d.y + .15) * 1.5 + 64.;
-    float c = smoothstep(.55 - uClouds * .6, 1.05 - uClouds * .6, fbm(p, 256, 6, 9, false) + .5) * smoothstep(.02, .25, d.y);
+    float c = smoothstep(.55 - uClouds * .6, 1.05 - uClouds * .6, fbm(p, ivec2(256), 6, 9, false) + .5) * smoothstep(.02, .25, d.y);
     sky = mix(sky, uSunColor * .09 + sky * .6, c * .85);
   }
   float grey = dot(sky, vec3(.3, .6, .1));
   sky = mix(sky, grey * vec3(.34, .32, .3), smoothstep(0., -.08, d.y));
   o = vec4(min(sky, 100.), 1.);
+}`;
+
+// Photo studio: a grey room with softboxes. Metal and glass need dark surroundings with bright, hard-edged lights.
+const STUDIO_FS = CUBE_FS + `
+float card(vec3 d, vec3 to, vec2 size) {
+  vec3 z = normalize(to), x = normalize(cross(vec3(0, 1, 0), z)), y = cross(z, x); float t = dot(d, z);
+  vec2 q = abs(vec2(dot(d, x), dot(d, y)) / max(t, .001)) - size; return t > 0. ? 1. - smoothstep(-.02, .02, max(q.x, q.y)) : 0.;
+}
+void main() {
+  vec3 d = direction(), c = mix(vec3(.045, .048, .053), vec3(.09, .095, .104), smoothstep(-.1, .4, d.y)) * mix(1., .4, smoothstep(.4, 1., d.y));
+  c = mix(c, vec3(.05, .052, .056), smoothstep(0., -.5, d.y));
+  c += vec3(4., 3.85, 3.6) * card(d, vec3(-1, .9, .7), vec2(.42, .55)) + vec3(1.4, 1.55, 1.8) * card(d, vec3(1.2, .7, -.1), vec2(.22, .7)) + vec3(1.8) * card(d, vec3(.05, 1., -.45), vec2(.9, .16));
+  o = vec4(c, 1.);
 }`;
 
 // Pre-blurred sky. uRough < 0 stores diffuse light, otherwise the reflection for that roughness.
@@ -350,8 +390,9 @@ void main() {
 const MESH_VS = `#version 300 es
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNormal; layout(location = 2) in vec2 aUv;
 uniform mat4 uModel, uView, uProj; uniform vec2 uUvScale;
-out vec3 vPos, vNormal; out vec2 vUv;
+out vec3 vPos, vNormal, vLocal, vLocalNormal; out vec2 vUv;
 void main() {
+  vLocal = aPos; vLocalNormal = aNormal;
   vec4 p = uModel * vec4(aPos, 1.); vPos = p.xyz; vUv = aUv * uUvScale;
   // Cofactor matrix: correct normals even when the scale is uneven.
   vNormal = mat3(cross(uModel[1].xyz, uModel[2].xyz), cross(uModel[2].xyz, uModel[0].xyz), cross(uModel[0].xyz, uModel[1].xyz)) * aNormal;
@@ -362,20 +403,37 @@ const DEPTH_FS = `#version 300 es
 void main() {}`;
 
 const MESH_FS = HEAD + `
-in vec3 vPos, vNormal; in vec2 vUv; out vec4 o;
-uniform mat4 uView, uShadowMat;
+in vec3 vPos, vNormal, vLocal, vLocalNormal; in vec2 vUv; out vec4 o;
+uniform mat4 uModel, uView, uShadowMat;
 uniform vec3 uEye, uColor, uSunDir, uSunColor, uEmissive, uScatterColor;
 uniform vec4 uClip;
 uniform vec2 uResolution;
-uniform float uRoughness, uMetalness, uNormalScale, uAoStrength, uEnvironment, uSoftness, uShadowSize, uScatterRadius;
-uniform bool uShadows, uPlanar;
-uniform sampler2D uAlbedoMap, uNormalMap, uRoughnessMap, uAoMap, uMetalnessMap, uScreenAo, uReflection, uShadowDepth;
+uniform float uRoughness, uMetalness, uNormalScale, uAoStrength, uEnvironment, uSoftness, uShadowSize, uScatterRadius, uTile, uTransmission, uThickness;
+uniform int uGrain;
+uniform bool uShadows, uPlanar, uHasBehind;
+uniform sampler2D uAlbedoMap, uNormalMap, uRoughnessMap, uAoMap, uMetalnessMap, uScreenAo, uReflection, uShadowDepth, uBehind;
 uniform sampler2DShadow uShadowTest;
 uniform samplerCube uSpecular, uDiffuse;
 
+// Projected textures: maps are laid on from three sides and blended, so a mesh needs no UVs.
+vec3 side, flatPos;
+// Turns the grain axis to Y. Swapping twice gives the original back.
+vec3 swapGrain(vec3 v) { return uGrain == 0 ? v.yxz : uGrain == 2 ? v.xzy : v; }
+vec4 tex(sampler2D m) {
+  if (uTile <= 0.) return texture(m, vUv);
+  return side.x * texture(m, flatPos.zy) + side.y * texture(m, flatPos.xz) + side.z * texture(m, flatPos.xy);
+}
+vec3 bump(vec2 uv) { vec3 t = (texture(uNormalMap, uv).xyz * 255. - 128.) / 127.; t.xy *= uNormalScale; return t; }
+
 // Tangent frame from screen derivatives, so meshes need UVs but no tangent data.
 vec3 bumped(vec3 n) {
-  vec3 t = (texture(uNormalMap, vUv).xyz * 255. - 128.) / 127.; t.xy *= uNormalScale;
+  if (uTile > 0.) {
+    vec3 m = normalize(swapGrain(vLocalNormal)), x = bump(flatPos.zy), y = bump(flatPos.xz), z = bump(flatPos.xy);
+    m = side.x * vec3(x.xy + m.zy, x.z * m.x).zyx + side.y * vec3(y.xy + m.xz, y.z * m.y).xzy + side.z * vec3(z.xy + m.xy, z.z * m.z);
+    mat3 c = mat3(cross(uModel[1].xyz, uModel[2].xyz), cross(uModel[2].xyz, uModel[0].xyz), cross(uModel[0].xyz, uModel[1].xyz));
+    return normalize(c * swapGrain(m));
+  }
+  vec3 t = bump(vUv);
   vec3 px = dFdx(vPos), py = dFdy(vPos); vec2 ux = dFdx(vUv), uy = dFdy(vUv);
   vec3 a = cross(py, n), b = cross(n, px), T = a * ux.x + b * uy.x, B = a * ux.y + b * uy.y;
   float len = max(dot(T, T), dot(B, B));
@@ -417,18 +475,19 @@ float thickness(vec3 p, vec3 n, float turn) {
 
 void main() {
   if (dot(vec4(vPos, 1.), uClip) < -.001) discard;
+  flatPos = swapGrain(vLocal) / max(uTile, 1e-6); side = pow(abs(normalize(swapGrain(vLocalNormal))), vec3(6)); side /= side.x + side.y + side.z;
   vec3 ng = normalize(vNormal), n = bumped(ng), v = normalize(uEye - vPos), l = uSunDir, h = normalize(v + l);
   float turn = dither(gl_FragCoord.xy);
 
-  vec3 base = uColor * texture(uAlbedoMap, vUv).rgb;
-  float rough = clamp(uRoughness * texture(uRoughnessMap, vUv).g, .045, 1.);
-  float metal = uMetalness * texture(uMetalnessMap, vUv).b;
+  vec3 base = uColor * tex(uAlbedoMap).rgb;
+  float rough = clamp(uRoughness * tex(uRoughnessMap).g, .045, 1.);
+  float metal = uMetalness * tex(uMetalnessMap).b;
   // Widen the highlight where normals change faster than pixels can show; stops distant sparkle.
   vec3 nx = dFdx(n), ny = dFdy(n);
   rough = sqrt(sqrt(min(pow(rough, 4.) + min(.5 * (dot(nx, nx) + dot(ny, ny)), .18), 1.)));
 
   float nv = max(dot(n, v), 1e-4), nlRaw = dot(n, l), nl = max(nlRaw, 0.), nh = max(dot(n, h), 0.);
-  vec3 f0 = mix(vec3(.04), base, metal), diffuse = base * (1. - metal);
+  vec3 f0 = mix(vec3(.04), base, metal), diffuse = base * (1. - metal) * (1. - uTransmission);
   bool waxy = uScatterRadius > 0.;
 
   // Direct sun: Lambert plus GGX.
@@ -448,7 +507,7 @@ void main() {
   vec3 col = uSunColor * (diffuse * (1. - F) / PI * sunDiffuse + D * V * F * nl * lit);
 
   // Sky light. Occlusion darkens this part only, never the sun.
-  float ao = mix(1., texture(uAoMap, vUv).r, uAoStrength) * texture(uScreenAo, gl_FragCoord.xy / uResolution).r;
+  float ao = mix(1., tex(uAoMap).r, uAoStrength) * texture(uScreenAo, gl_FragCoord.xy / uResolution).r;
   vec4 r = rough * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04);
   vec2 ab = vec2(-1.04, 1.04) * (min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y) + r.zw;
   vec3 spec = f0 * ab.x + ab.y, sky = texture(uDiffuse, n).rgb;
@@ -461,6 +520,13 @@ void main() {
   }
   float specAo = clamp(pow(nv + ao, exp2(-16. * rough - 1.)) - 1. + ao, 0., 1.);
   col += diffuse * (1. - spec) * sky * uEnvironment * ao + mirror * spec * specAo;
+  if (uTransmission > 0.) {
+    // Glass: what is behind, shifted by the bend of the surface. More glass at the rim means deeper colour.
+    vec3 behind = uHasBehind
+      ? textureLod(uBehind, gl_FragCoord.xy / uResolution - (mat3(uView) * n).xy * uThickness / max(length(uEye - vPos), .01), rough * 6.).rgb
+      : textureLod(uSpecular, refract(-v, n, .75), rough * 5.).rgb * uEnvironment;
+    col += behind * pow(base, vec3(1. + 2. * (1. - nv))) * (1. - spec) * uTransmission;
+  }
   o = vec4(min(col + uEmissive, 1e3), 1.);
 }`;
 
@@ -516,7 +582,7 @@ void main() {
 
 // ───────────────────────────── engine ─────────────────────────────
 
-const NOISE_TYPES = ['fbm', 'ridged', 'cells'];
+const NOISE_TYPES = ['fbm', 'ridged', 'cells', 'wood', 'weave', 'brick', 'veins'];
 const SPECULAR_SIZE = 256, SPECULAR_LEVELS = 6;
 
 export class Engine {
@@ -565,17 +631,25 @@ export class Engine {
 
   /**
    * Material: color, roughness, metalness, emissive, albedoMap, normalMap, normalScale, roughnessMap (green),
-   * aoMap (red), aoStrength, metalnessMap (blue), uvScale, reflective, subsurface: { color, radius }.
+   * aoMap (red), aoStrength, metalnessMap (blue), uvScale, reflective, subsurface: { color, radius },
+   * transmission (glass), thickness, tile (metres per repeat, projected without UVs), grain ('x', 'y' or 'z').
+   * `parent` is any { position, rotation, scale } the mesh should follow; `local` is an extra matrix applied first.
    */
-  add(geometry, material = {}, { position = [0, 0, 0], rotation = [0, 0, 0], scale = 1, castShadow = !material.reflective } = {}) {
-    const mesh = { geometry, material, position, rotation, scale, castShadow };
+  add(geometry, material = {}, { position = [0, 0, 0], rotation = [0, 0, 0], scale = 1, parent, local, castShadow = !material.reflective && !material.transmission } = {}) {
+    const mesh = { geometry, material, position, rotation, scale, parent, local, castShadow };
     this.meshes.push(mesh);
     return mesh;
   }
 
-  /** Removes the mesh. Geometry stays on the GPU because other meshes may share it. */
+  /** Removes the mesh, and frees its geometry once no other mesh uses it. */
   remove(mesh) {
     this.meshes = this.meshes.filter((m) => m !== mesh);
+    const buffers = this.#buffers.get(mesh.geometry);
+    if (buffers && !this.meshes.some((m) => m.geometry === mesh.geometry)) {
+      this.gl.deleteVertexArray(buffers.vao);
+      for (const b of buffers.all) this.gl.deleteBuffer(b);
+      this.#buffers.delete(mesh.geometry);
+    }
     this.#dropMirror(mesh);
   }
 
@@ -599,18 +673,20 @@ export class Engine {
 
   /**
    * Bake a seamless material from noise on the GPU. Returns map slots ready to spread into a material.
-   * Two-value options run from the lowest point of the surface to the highest.
+   * Two-value options run from the lowest point of the surface to the highest. `scale` may be [across, along].
    */
   bakeNoise({ type = 'fbm', size = 1024, scale = 4, octaves = 6, seed = 1, warp = 0, level = 0, bump = 0.05, ao = 1,
     colors = ['#808080', '#ffffff'], roughness = [1, 1], metalness = [0, 0] } = {}) {
     if (!NOISE_TYPES.includes(type)) throw new Error(`HALO 3D Engine: noise type must be one of ${NOISE_TYPES.join(', ')}`);
-    if (!Number.isInteger(scale) || scale < 1) throw new Error('HALO 3D Engine: noise scale must be a whole number, or the map will not tile');
+    const repeat = Array.isArray(scale) ? scale : [scale, scale];
+    if (!repeat.every((n) => Number.isInteger(n) && n > 0)) throw new Error('HALO 3D Engine: noise scale must be a whole number, or two of them, or the map will not tile');
+    if (type === 'weave' && repeat.some((n) => n % 2) || type === 'brick' && repeat[1] % 2) throw new Error(`HALO 3D Engine: ${type} needs an even scale, or the map will not tile`);
     const { gl } = this;
     // 32-bit height: 16-bit steps show up as terraces in the normal map.
     const height = this.#texture(gl.R32F, size, size, gl.NEAREST);
     const heightFbo = this.#framebuffer([height]);
     this.#screen('height', HEIGHT_FS, heightFbo, size, size,
-      { uType: NOISE_TYPES.indexOf(type), uScale: scale, uOctaves: octaves, uSeed: seed, uWarp: warp, uLevel: level });
+      { uType: NOISE_TYPES.indexOf(type), uScale: repeat, uOctaves: octaves, uSeed: seed, uWarp: warp, uLevel: level });
     const [albedoMap, normalMap, orm] = [gl.SRGB8_ALPHA8, gl.RGBA8, gl.RGBA8].map((f) => this.#texture(f, size, size, gl.LINEAR, Math.floor(Math.log2(size)) + 1));
     const fbo = this.#framebuffer([albedoMap, normalMap, orm]);
     this.#screen('maps', MAPS_FS, fbo, size, size,
@@ -629,6 +705,13 @@ export class Engine {
     this.sun = { direction, color: light };
     this.#disc = light.map((c) => c * 40);
     this.#bakeSky(512, 'atmosphere', ATMOSPHERE_FS, { uSun: direction, uSunColor: light, uClouds: clouds });
+  }
+
+  /** Grey photo studio with softboxes, for products and materials. */
+  setStudio() {
+    this.sun = { direction: normalize([-1, 0.9, 0.7]), color: [2.8, 2.7, 2.5] };
+    this.#disc = [0, 0, 0];
+    this.#bakeSky(512, 'studio', STUDIO_FS, {});
   }
 
   /** Load a Radiance .hdr panorama from a URL, File or Blob. Its sun becomes the shadow-casting light. */
@@ -693,7 +776,10 @@ export class Engine {
     const { gl, canvas, camera: c } = this;
     const w = Math.max(1, Math.round(canvas.clientWidth * this.pixelRatio)), h = Math.max(1, Math.round(canvas.clientHeight * this.pixelRatio));
     if (w !== canvas.width || h !== canvas.height || !this.targets) this.#resize(w, h);
-    for (const m of this.meshes) m.matrix = modelMatrix(m);
+    for (const m of this.meshes) {
+      m.matrix = m.local ? mul(modelMatrix(m), m.local) : modelMatrix(m);
+      for (let p = m.parent; p; p = p.parent) m.matrix = mul(modelMatrix(p), m.matrix);
+    }
 
     const t = this.targets, tan = Math.tan(c.fov * Math.PI / 360), uTan = [tan * w / h, tan], uRange = [c.near, c.far];
     const view = { view: lookAt(c.position, c.target), proj: perspective(tan, w / h, c.near, c.far), eye: c.position, uTan };
@@ -707,12 +793,12 @@ export class Engine {
     }
 
     if (this.ao.enabled) {
-      this.#depthPass(t.depthFbo, w, h, this.meshes, view.view, view.proj);
+      this.#depthPass(t.depthFbo, w, h, this.meshes.filter((m) => !m.material.transmission), view.view, view.proj);
       this.#screen('ao', AO_FS, t.aoFbo, w, h, { uDepth: t.depth, uTan, uRange, uRadius: this.ao.radius, uIntensity: this.ao.intensity });
       this.#screen('aoBlur', AO_BLUR_FS, t.blurFbo, w, h, { uDepth: t.depth, uTan, uRange, uAo: t.ao });
     }
 
-    this.#scene(t.sceneFbo, w, h, view, { screenAo: this.ao.enabled ? t.blur : this.white, mirrors });
+    this.#scene(t.sceneFbo, w, h, view, { screenAo: this.ao.enabled ? t.blur : this.white, mirrors, behind: true });
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.sceneFbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.colorFbo);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -731,7 +817,11 @@ export class Engine {
     const casters = this.meshes.filter((m) => m.castShadow);
     this.shadowBox = null;
     if (!this.shadows.enabled || !casters.length || !Math.max(...this.sun.color)) return;
-    const spheres = casters.map((m) => [m.position, m.geometry.radius * Math.max(...[m.scale].flat().map(Math.abs))]);
+    const spheres = casters.map((m) => {
+      const x = m.matrix, c = m.geometry.center;
+      return [[0, 1, 2].map((i) => x[i] * c[0] + x[i + 4] * c[1] + x[i + 8] * c[2] + x[i + 12]),
+        m.geometry.radius * Math.max(...[0, 4, 8].map((i) => Math.hypot(x[i], x[i + 1], x[i + 2])))];
+    });
     const lo = [0, 1, 2].map((i) => Math.min(...spheres.map(([p, r]) => p[i] - r)));
     const center = lo.map((v, i) => (v + Math.max(...spheres.map(([p, r]) => p[i] + r))) / 2);
     const R = 1.05 * Math.max(...spheres.map(([p, r]) => Math.hypot(...sub(p, center)) + r));
@@ -747,7 +837,7 @@ export class Engine {
   }
 
   #reflect(mesh, view, w, h) {
-    const { gl } = this, n = normalize(mesh.matrix.subarray(4, 7)), d = -dot(n, mesh.position);
+    const { gl } = this, n = normalize(mesh.matrix.subarray(4, 7)), d = -dot(n, mesh.matrix.subarray(12, 15));
     const side = dot(n, view.eye) + d;
     if (side <= 0) return null;
     let m = this.#mirrors.get(mesh);
@@ -785,19 +875,21 @@ export class Engine {
     for (const m of meshes) { this.#set(p, { uModel: m.matrix }); this.#draw(m.geometry); }
   }
 
-  #scene(fbo, w, h, { view, proj, eye, uTan }, { screenAo, mirrors, clip = [0, 0, 0, 0], skip }) {
+  #scene(fbo, w, h, { view, proj, eye, uTan }, { screenAo, mirrors, clip = [0, 0, 0, 0], skip, behind }) {
     const { gl, white, sun } = this, p = this.#program('mesh', MESH_VS, MESH_FS), box = this.shadowBox;
     this.#begin(fbo, w, h, true);
     gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
     gl.useProgram(p.id);
     const uSunDir = normalize(sun.direction);
-    this.#set(p, {
+    const frame = {
       uView: view, uProj: proj, uEye: eye, uClip: clip, uResolution: [w, h], uSunDir, uSunColor: color(sun.color), uEnvironment: this.environment,
       uShadows: !!box, uShadowMat: box?.matrix ?? view, uShadowSize: box?.size ?? 1, uSoftness: this.shadows.softness,
       uShadowDepth: this.shadowMap, uShadowTest: this.shadowMap, uSpecular: this.specularCube, uDiffuse: this.diffuseCube, uScreenAo: screenAo,
-    });
-    for (const m of this.meshes) {
-      if (m === skip) continue;
+      uHasBehind: false, uBehind: white,
+    };
+    this.#set(p, frame);
+    const glass = this.meshes.filter((m) => m.material.transmission && m !== skip);
+    const draw = (m) => {
       const a = m.material, mirror = mirrors.get(m);
       this.#set(p, {
         uModel: m.matrix, uUvScale: [a.uvScale ?? 1, a.uvScale ?? 1].flat().slice(0, 2),
@@ -806,13 +898,34 @@ export class Engine {
         uRoughnessMap: a.roughnessMap ?? white, uAoMap: a.aoMap ?? white, uMetalnessMap: a.metalnessMap ?? white,
         uPlanar: !!mirror, uReflection: mirror ?? white,
         uScatterRadius: a.subsurface?.radius ?? 0, uScatterColor: color(a.subsurface?.color ?? [1, 1, 1]),
+        uTile: a.tile ?? 0, uGrain: { x: 0, y: 1, z: 2 }[a.grain ?? 'y'], uTransmission: a.transmission ?? 0, uThickness: a.thickness ?? 0.1,
       });
       this.#draw(m.geometry);
-    }
+    };
+    for (const m of this.meshes) if (m !== skip && !m.material.transmission) draw(m);
     // Drawn last at the far plane, so covered sky costs nothing.
     gl.depthFunc(gl.LEQUAL);
     this.#screen('sky', SKY_FS, fbo, w, h, { uSky: this.skyCube, uView: view, uTan, uSunDir, uDisc: this.#disc, uEnvironment: this.environment }, true);
     gl.depthFunc(gl.LESS);
+    if (!glass.length) return;
+    // shortcut: glass shows everything solid behind it, but not other glass; peel layers if stacked glass matters.
+    if (behind) {
+      const t = this.targets;
+      if (!t.behind) {
+        t.behind = this.#texture(gl.RGBA16F, w, h, gl.LINEAR, Math.floor(Math.log2(Math.max(w, h))) + 1);
+        t.behindFbo = this.#framebuffer([t.behind]);
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.behindFbo);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindTexture(gl.TEXTURE_2D, t.behind);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      Object.assign(frame, { uHasBehind: true, uBehind: t.behind });
+    }
+    this.#begin(fbo, w, h, true);
+    gl.useProgram(p.id);
+    this.#set(p, frame);
+    glass.forEach(draw);
   }
 
   // ── WebGL plumbing ──
@@ -837,20 +950,20 @@ export class Engine {
 
   #draw(geo) {
     const { gl } = this;
-    let vao = this.#buffers.get(geo);
-    if (!vao) {
-      this.#buffers.set(geo, vao = gl.createVertexArray());
-      gl.bindVertexArray(vao);
+    let buffers = this.#buffers.get(geo);
+    if (!buffers) {
+      this.#buffers.set(geo, buffers = { vao: gl.createVertexArray(), all: [0, 1, 2, 3].map(() => gl.createBuffer()) });
+      gl.bindVertexArray(buffers.vao);
       [[geo.positions, 3], [geo.normals, 3], [geo.uvs, 2]].forEach(([data, n], i) => {
-        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.all[i]);
         gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
         gl.enableVertexAttribArray(i);
         gl.vertexAttribPointer(i, n, gl.FLOAT, false, 0, 0);
       });
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.all[3]);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
     }
-    gl.bindVertexArray(vao);
+    gl.bindVertexArray(buffers.vao);
     gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_INT, 0);
   }
 
@@ -886,6 +999,7 @@ export class Engine {
         gl.bindSampler(u.unit, u.type === gl.SAMPLER_2D_SHADOW ? this.compare : null);
       } else switch (u.type) {
         case gl.FLOAT: gl.uniform1f(u.at, v); break;
+        case gl.INT_VEC2: gl.uniform2iv(u.at, v); break;
         case gl.FLOAT_VEC2: gl.uniform2fv(u.at, v); break;
         case gl.FLOAT_VEC3: gl.uniform3fv(u.at, v); break;
         case gl.FLOAT_VEC4: gl.uniform4fv(u.at, v); break;

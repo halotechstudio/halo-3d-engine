@@ -8,7 +8,7 @@ people and for coding agents. **Must** marks a rule that breaks the picture when
 1. Colours given as `'#rrggbb'` are sRGB. Arrays such as `[1, 0.5, 0]` are already linear light.
 2. Colour maps **must** be loaded with `srgb: true`. Every other map **must not** be.
 3. Use real-world proportions, with one unit equal to one metre. Shadow width, occlusion radius and scattering radius are all distances.
-4. Every mesh that uses a texture **must** have UVs. Triangles **must** wind counter-clockwise seen from outside.
+4. Every mesh that uses a texture **must** have UVs, or a `tile` size in its material. Triangles **must** wind counter-clockwise seen from outside.
 5. Share one geometry between meshes of the same shape. Each distinct geometry is uploaded once.
 6. Bake noise and load skies during setup, never inside the frame callback.
 7. Fix brightness with `engine.exposure`. Do not brighten materials to compensate for a dark sky.
@@ -17,8 +17,8 @@ people and for coding agents. **Must** marks a rule that breaks the picture when
 
 `engine.bakeNoise(options)` draws a height field on the GPU once, then derives colour, normal, roughness, occlusion and metalness maps from that same height.
 
-- `scale` **must** be a whole number. The noise lattice wraps at that number, which is what makes the map tile without a seam.
-- Choose the type by the structure you need: `fbm` for soil, plaster and stains; `ridged` for rock and veins; `cells` for cracked ground and paving.
+- `scale` **must** be a whole number, or two of them for across and along. `weave` and the second number of `brick` **must** be even. The noise lattice wraps at that number, which is what makes the map tile without a seam.
+- Choose the type by the structure you need: `fbm` for soil, plaster and stains; `ridged` for rock and veins; `cells` for cracked ground, paving and leather; `wood`, `weave`, `brick` and `veins` (marble) for what they are named after.
 - Use `level` to flatten everything below a height. That gives puddles, worn metal and mortar.
 - Two-value options (`colors`, `roughness`, `metalness`) run from the lowest point to the highest. Low `roughness` first gives wet hollows.
 - Change `seed` before you change anything else when two surfaces look related.
@@ -101,6 +101,19 @@ people and for coding agents. **Must** marks a rule that breaks the picture when
 - Light it from behind or from the side. Lit from the front, the effect is hard to see.
 - Keep the surface fairly smooth, with `roughness` from 0.2 to 0.5, so highlights sit on top of the glow.
 
+## 9. Glass
+
+- Set `transmission: 1`, a low `roughness`, and `thickness` in metres. More `thickness` bends the view more.
+- Glass needs something to show: a dark room with bright lights (`setStudio()`) or a sky, and an object behind it.
+- Tint it lightly. The colour deepens by itself at the rim.
+- Glass does not cast a shadow unless you ask with `castShadow: true`.
+
+## 10. Models and materials
+
+- Follow [MODELS.md](MODELS.md) when you write a recipe.
+- Metal has no colour of its own. It **must** have dark surroundings with bright lights to reflect, or it looks like grey plastic.
+- Build models during setup. Building takes real time and pauses the page.
+
 ## Performance order
 
 When frames are slow, change these in order and measure after each one:
@@ -112,7 +125,7 @@ When frames are slow, change these in order and measure after each one:
 
 ## Rules for changing the engine
 
-1. No dependencies and no build step. The engine stays one file that a browser can import.
+1. No dependencies and no build step. The engine stays one file and the model builder another, and a browser can import both directly.
 2. Do lighting in linear HDR. Tone mapping and sRGB conversion happen once, in the output pass.
 3. Run `npm test`, then switch each demo checkbox off and on. The picture must change, and then return exactly.
 4. Check the browser console and `gl.getError()`. Both must be clean.

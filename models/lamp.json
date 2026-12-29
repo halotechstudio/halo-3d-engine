@@ -1,0 +1,22 @@
+{
+  "name": "Desk lamp",
+  "materials": {
+    "shade": { "use": "gloss", "color": "#b8402a" },
+    "arm": "blackMetal",
+    "joint": "brass",
+    "bulb": { "color": "#fff4e0", "emissive": [9, 6.2, 3.4] }
+  },
+  "parts": [
+    { "name": "base", "material": "arm", "cylinder": [0.085, 0.022], "round": 0.006, "at": [0, 0.011, 0] },
+    { "name": "arms", "material": "arm", "group": [
+      { "tube": { "points": [[0, 0.02, 0], [-0.12, 0.25, 0]], "radius": 0.0055 } },
+      { "tube": { "points": [[-0.12, 0.25, 0], [0.058, 0.431, 0]], "radius": 0.0055 } }
+    ] },
+    { "name": "base joint", "material": "joint", "cylinder": [0.013, 0.026], "round": 0.002, "at": [0, 0.026, 0], "turn": [90, 0, 0] },
+    { "name": "elbow", "material": "joint", "cylinder": [0.013, 0.026], "round": 0.002, "at": [-0.12, 0.25, 0], "turn": [90, 0, 0] },
+    { "name": "shade joint", "material": "joint", "cylinder": [0.012, 0.024], "round": 0.002, "at": [0.058, 0.431, 0], "turn": [90, 0, 0] },
+    { "name": "shade", "material": "shade", "detail": 0.001, "round": 0.008, "at": [0.1, 0.34, 0], "turn": [0, 0, 25],
+      "lathe": { "points": [[0, 0.1], [0.022, 0.1], [0.08, 0], [0.077, 0], [0.019, 0.097], [0, 0.097]] } },
+    { "name": "bulb", "material": "bulb", "sphere": 0.022, "at": [0.087, 0.368, 0] }
+  ]
+}

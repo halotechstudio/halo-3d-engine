@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2B3036">
+<meta name="description" content="HALO 3D Engine model builder: solid models and materials from a plain-text recipe. A HALO Studio product.">
+<title>HALO 3D Engine: models</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400&family=Geist+Mono&display=swap">
+<style>
+  :root { color-scheme: dark; font: 400 15px/1.4 Geist, Inter, system-ui, sans-serif; color: #fff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-columns: minmax(320px, 400px) 1fr; background: radial-gradient(85% 75% at 50% 8%, #5D646B 0%, #33393F 50%, #1B1E22 100%); }
+  canvas { width: 100%; height: 100%; display: block; min-width: 0; min-height: 0; }
+  :focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+  main { display: flex; flex-direction: column; gap: 14px; padding: 20px; min-height: 0; overflow: auto; }
+  h1 { font-weight: 300; font-size: 26px; letter-spacing: -.045em; margin: 0; }
+  label { display: grid; gap: 6px; }
+  .grow { flex: 1; min-height: 240px; grid-template-rows: auto 1fr; }
+  select, textarea, button { width: 100%; font: inherit; color: inherit; background: rgb(0 0 0 / .25); border: 1px solid rgb(255 255 255 / .3); border-radius: 10px; padding: 10px 12px; }
+  select option { color: #15171A; background: #fff; }
+  textarea { resize: none; }
+  #recipe { font: 13px/1.5 'Geist Mono', ui-monospace, monospace; white-space: pre; }
+  button { cursor: pointer; background: #D5D9DD; color: #15171A; border-color: transparent; }
+  button.quiet { background: transparent; color: inherit; border-color: rgb(255 255 255 / .4); }
+  p { margin: 0; color: rgb(255 255 255 / .76); font-size: 13px; }
+  #status { min-height: 2.8em; overflow-wrap: anywhere; }
+  @media (max-width: 760px) { body { height: auto; grid-template-columns: 1fr; grid-template-rows: 60dvh auto; } canvas { grid-row: 1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>HALO 3D models</h1>
+  <label>Start from
+    <select id="example">
+      <option value="chair">Dining chair</option>
+      <option value="lamp">Desk lamp</option>
+      <option value="perfume">Perfume bottle</option>
+      <option value="duck">Toy duck</option>
+      <option value="house">Brick studio</option>
+      <option value="materials">All materials</option>
+    </select>
+  </label>
+  <label class="grow">Recipe<textarea id="recipe" spellcheck="false"></textarea></label>
+  <button id="build">Build model</button>
+  <p id="status" role="status"></p>
+  <label>Want something else? Describe it<textarea id="wish" rows="2" placeholder="A wooden toy train with red wheels"></textarea></label>
+  <button id="copy" class="quiet">Copy instructions for your AI</button>
+  <p>Paste them into any AI chat, then paste its answer into Recipe. HALO Studio product.</p>
+</main>
+<canvas id="view" aria-label="3D model. Drag or use the arrow keys to turn it, plus and minus to zoom."></canvas>
+<script type="module">
+import { Engine, orbit, plane } from './halo3d.js';
+import { addModel, MATERIALS } from './halo3d-model.js';
+
+const $ = (id) => document.getElementById(id);
+
+// Every material on one ball each, in rows of seven, with large patterns shrunk to fit.
+const swatches = () => ({
+  name: 'All materials',
+  parts: Object.entries(MATERIALS).map(([name, { tile }], i) => ({ name, material: tile > 0.2 ? { use: name, tile: 0.2 } : name, sphere: 0.05, detail: 0.0025, at: [(i % 7 - 3) * 0.115, 0.05, (Math.floor(i / 7) - 1.5) * 0.115] })),
+});
+
+try {
+  const engine = new Engine($('view'));
+  engine.setStudio();
+  engine.shadows.softness = 0.18;
+  const floor = engine.add(plane(1), { color: '#5f646a', roughness: 0.8 }, { castShadow: false });
+  let model, controls;
+
+  const frame = () => {
+    engine.render();
+    // Fit the camera to the spheres around the parts.
+    const balls = model.meshes.map(({ matrix: m, geometry: g }) => ({ r: g.radius, c: [0, 1, 2].map((i) => m[i] * g.center[0] + m[i + 4] * g.center[1] + m[i + 8] * g.center[2] + m[i + 12]) }));
+    const lo = [0, 1, 2].map((i) => Math.min(...balls.map((b) => b.c[i] - b.r))), hi = [0, 1, 2].map((i) => Math.max(...balls.map((b) => b.c[i] + b.r)));
+    const center = lo.map((v, i) => (v + hi[i]) / 2), radius = Math.max(...balls.map((b) => Math.hypot(...b.c.map((v, i) => v - center[i])) + b.r));
+    const { clientWidth: w, clientHeight: h } = engine.canvas, far = radius * 3.3 * Math.max(1, h / w);
+    Object.assign(engine.camera, { target: center, position: [center[0] + far * 0.5, center[1] + far * 0.38, center[2] + far * 0.78], fov: 38, near: radius * 0.05, far: radius * 250 });
+    engine.ao.radius = radius * 0.15;
+    floor.scale = radius * 200;
+    controls?.();
+    controls = orbit(engine, { minDistance: radius * 0.6, maxDistance: radius * 12, minHeight: radius * 0.02 });
+  };
+
+  const build = async () => {
+    $('status').textContent = 'Building…';
+    await new Promise((done) => setTimeout(done, 30)); // lets the message appear before the work starts
+    try {
+      const recipe = JSON.parse($('recipe').value.replace(/^\s*```(?:json)?|```\s*$/g, '')), start = performance.now(), next = addModel(engine, recipe);
+      model?.remove();
+      model = next;
+      frame();
+      $('status').textContent = `${model.name}: ${model.meshes.length} pieces, ${model.triangles.toLocaleString('en')} triangles, built in ${((performance.now() - start) / 1000).toFixed(1)} s`;
+    } catch (e) { $('status').textContent = e.message; }
+  };
+
+  const load = async () => {
+    try {
+      if ($('example').value === 'materials') $('recipe').value = JSON.stringify(swatches(), null, 2);
+      else {
+        const file = await fetch(`./models/${$('example').value}.json`);
+        if (!file.ok) throw new Error(`Could not load the example (HTTP ${file.status})`);
+        $('recipe').value = await file.text();
+      }
+      await build();
+    } catch (e) { $('status').textContent = e.message; }
+  };
+
+  $('build').addEventListener('click', build);
+  $('example').addEventListener('change', load);
+  $('copy').addEventListener('click', async () => {
+    try {
+      const rules = await (await fetch('./MODELS.md')).text();
+      await navigator.clipboard.writeText(`${rules}\n\n# Your task\n\nWrite one recipe for: ${$('wish').value.trim() || '(ask me what to build)'}\nAnswer with the JSON only.`);
+      $('status').textContent = 'Instructions copied.';
+    } catch { $('status').textContent = 'The browser blocked copying. Open MODELS.md and copy it from there.'; }
+  });
+
+  await load();
+  engine.start();
+  window.engine = engine;
+} catch (e) {
+  $('status').textContent = e.message;
+  throw e;
+}
+</script>
+</body>
+</html>
